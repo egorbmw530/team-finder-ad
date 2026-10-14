@@ -1,0 +1,56 @@
+name: Tests
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      DJANGO_DEBUG: "True"
+      DJANGO_COOKIE_SECURE: "False"
+      POSTGRES_DB: team_finder
+      POSTGRES_USER: team_finder
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_PORT: "5436"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Generate temporary credentials
+        run: |
+          python - <<'PY'
+          import os
+          import secrets
+          with open(os.environ['GITHUB_ENV'], 'a') as stream:
+              for key in ('DJANGO_SECRET_KEY', 'POSTGRES_PASSWORD', 'TEAMFINDER_DEMO_PASSWORD'):
+                  stream.write(f'{key}={secrets.token_urlsafe(32)}\n')
+          PY
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Start PostgreSQL through Compose
+        run: docker compose up -d --wait
+      - name: Check code and migrations
+        run: |
+          python -m flake8 . --disable-noqa --count --statistics
+          ruff check .
+          ruff format --check .
+          python manage.py check
+          python manage.py makemigrations --check --dry-run
+          python manage.py migrate --noinput
+      - name: Test and prepare demonstration data
+        run: |
+          python manage.py test --noinput
+          python manage.py seed_demo
+      - name: Verify database survives container restart
+        run: |
+          docker compose restart db
+          docker compose up -d --wait
+          python manage.py shell -c "from users.models import User; from projects.models import Project; assert User.objects.count() == 3; assert Project.objects.count() == 3"
+      - name: Stop containers
+        if: always()
+        run: docker compose down
